@@ -1,0 +1,359 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>3D 列印切片 FDM Slicing — 層切、牆線、填充與支撐</title>
+<style>
+:root{--bg:#0f141b;--panel:#18212c;--panel2:#1f2b39;--ink:#e8eef4;--mut:#9db0c1;--acc:#ffb347;--acc2:#4fc3f7;--good:#7ee08a;--warn:#ff8a80;--line:#2c3c4e}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font-family:system-ui,-apple-system,"PingFang TC","Microsoft JhengHei",sans-serif;line-height:1.55}
+header{padding:20px 16px 6px;max-width:1100px;margin:auto}h1{margin:0;font-size:1.55rem}h1 .en{color:var(--acc);font-size:1rem;letter-spacing:.06em}
+.sub{color:var(--mut);margin:.35em 0 0;max-width:72ch}
+main{max-width:1100px;margin:auto;padding:12px 16px 28px;display:grid;gap:14px}
+@media(min-width:860px){main{grid-template-columns:340px 1fr}.wide{grid-column:1/-1}}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:14px}
+.card h2{margin:0 0 10px;font-size:1.02rem;color:var(--acc)}
+label{display:block;font-size:.86rem;color:var(--mut);margin:10px 0 2px}label b{color:var(--ink);float:right;font-variant-numeric:tabular-nums}
+input[type=range]{width:100%;accent-color:var(--acc)}select{width:100%;padding:8px;border-radius:8px;background:var(--panel2);color:var(--ink);border:1px solid var(--line)}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.chk{display:flex;gap:6px;align-items:center;color:var(--ink);font-size:.9rem;margin-top:10px}
+button{background:var(--panel2);color:var(--ink);border:1px solid var(--line);border-radius:9px;padding:8px 14px;cursor:pointer;font-size:.92rem}
+button:hover{border-color:var(--acc)}button.primary{background:var(--acc);color:#231600;border-color:var(--acc);font-weight:700}
+canvas{width:100%;height:auto;display:block;background:#0a0f15;border:1px solid var(--line);border-radius:10px}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(128px,1fr));gap:9px}
+.stat{background:var(--panel2);border:1px solid var(--line);border-radius:11px;padding:10px}.stat .k{font-size:.76rem;color:var(--mut)}.stat .v{font-size:1.22rem;font-weight:700;font-variant-numeric:tabular-nums}.stat .u{font-size:.78rem;color:var(--mut)}
+.legend{display:flex;gap:14px;flex-wrap:wrap;font-size:.82rem;color:var(--mut);margin-top:8px}.sw{display:inline-block;width:12px;height:12px;border-radius:3px;vertical-align:-1px;margin-right:5px}
+pre{background:#0a0f15;border:1px solid var(--line);border-radius:10px;padding:10px;overflow:auto;font-size:.76rem;max-height:220px;color:#bfe3ff}
+.note{color:var(--mut);font-size:.86rem}.warn{color:var(--warn)}
+table{width:100%;border-collapse:collapse;font-size:.88rem}td,th{padding:5px 6px;border-bottom:1px solid var(--line);text-align:right;font-variant-numeric:tabular-nums}td:first-child,th:first-child{text-align:left;color:var(--mut)}
+footer{max-width:1100px;margin:auto;padding:0 16px 30px;color:var(--mut);font-size:.82rem}
+details summary{cursor:pointer;color:var(--acc2)}
+</style>
+</head>
+<body>
+<header>
+<h1>3D 列印切片 <span class="en">FDM SLICING</span></h1>
+<p class="sub">把參數化實體逐層切開：抽出每層輪廓、向內偏移產生牆線（perimeters）、以直線族裁切出填充（infill），偵測懸空（overhang）並生成支撐柱，再估算列印時間與耗材。所有幾何都在你的瀏覽器即時計算。</p>
+</header>
+<main>
+<section class="card">
+<h2>模型與切片參數</h2>
+<label for="shape">模型形狀</label>
+<select id="shape">
+<option value="bridge">橋（雙柱＋頂板，懸空需支撐）</option>
+<option value="box">方塊 40×40×30 mm</option>
+<option value="cylinder">圓柱 r=20, h=40</option>
+<option value="sphere">球 r=20（下半球懸空）</option>
+<option value="cone">圓錐 r=22→0, h=40</option>
+<option value="pyramid">四角錐 44×44→0, h=36</option>
+<option value="vase">花瓶（迴轉體）h=44</option>
+</select>
+<label>整體縮放 <b id="vScale">100%</b></label><input type="range" id="scale" min="50" max="150" step="5" value="100">
+<label>層高 layer height <b id="vLh">0.20 mm</b></label><input type="range" id="lh" min="0.08" max="0.32" step="0.04" value="0.2">
+<label>牆線圈數 perimeters <b id="vPer">2</b></label><input type="range" id="per" min="0" max="5" step="1" value="2">
+<label>填充密度 infill <b id="vInf">20%</b></label><input type="range" id="inf" min="0" max="100" step="5" value="20">
+<label for="pattern">填充圖案</label>
+<select id="pattern">
+<option value="grid">網格 grid（雙向）</option>
+<option value="lines">直線 lines（逐層交替 ±45°）</option>
+<option value="triangles">三角 triangles（三向）</option>
+<option value="concentric">同心 concentric</option>
+</select>
+<label>列印速度 <b id="vSpd">50 mm/s</b></label><input type="range" id="spd" min="20" max="120" step="5" value="50">
+<label class="chk"><input type="checkbox" id="support" checked> 生成支撐 support</label>
+<label>支撐門檻角（與垂直方向夾角）<b id="vAng">45°</b></label><input type="range" id="ang" min="20" max="75" step="5" value="45">
+<p class="note">線寬固定 0.45 mm、線材 Ø1.75 mm PLA（1.24 g/cm³）、頂／底各 3 層實心。門檻角越大＝越容忍懸空、支撐越少。</p>
+</section>
+
+<section class="card">
+<h2>目前層俯視圖 <span id="layerInfo" style="color:var(--mut);font-size:.85rem"></span></h2>
+<canvas id="top" width="640" height="520"></canvas>
+<label>層別 layer <b id="vLayer">1</b></label><input type="range" id="layer" min="0" max="10" step="1" value="0">
+<div class="row"><button id="play" class="primary">▶ 逐層播放</button><button id="topLayer">跳到頂層</button><button id="midLayer">中間層</button></div>
+<div class="legend">
+<span><i class="sw" style="background:#ffb347"></i>牆線</span>
+<span><i class="sw" style="background:#4fc3f7"></i>填充</span>
+<span><i class="sw" style="background:#ff8a80"></i>支撐（本層下方柱體）</span>
+<span><i class="sw" style="background:#33475e"></i>實體截面</span>
+</div>
+</section>
+
+<section class="card wide">
+<h2>估算結果</h2>
+<div class="stats">
+<div class="stat"><div class="k">總層數</div><div class="v" id="sLayers">–</div></div>
+<div class="stat"><div class="k">擠出路徑總長</div><div class="v" id="sPath">–</div><div class="u">m</div></div>
+<div class="stat"><div class="k">耗材長度</div><div class="v" id="sFil">–</div><div class="u">m（Ø1.75）</div></div>
+<div class="stat"><div class="k">耗材重量</div><div class="v" id="sMass">–</div><div class="u">g PLA</div></div>
+<div class="stat"><div class="k">估計列印時間</div><div class="v" id="sTime">–</div></div>
+<div class="stat"><div class="k">支撐柱 / 支撐體積</div><div class="v" id="sSup">–</div></div>
+<div class="stat"><div class="k">本層截面積</div><div class="v" id="sArea">–</div><div class="u">mm²</div></div>
+<div class="stat"><div class="k">本層路徑</div><div class="v" id="sLayerPath">–</div><div class="u">mm</div></div>
+</div>
+<p class="note" id="warn"></p>
+</section>
+
+<section class="card">
+<h2>側面剖面（y=0）</h2>
+<canvas id="side" width="640" height="420"></canvas>
+<p class="note">橘線為目前層。橋模型的頂板下方是空的——支撐柱就長在那裡；球的下半部每層都比下層外擴，超過門檻角便需要支撐。</p>
+</section>
+
+<section class="card">
+<h2>本層 G-code（節錄，實際生成）</h2>
+<pre id="gcode"></pre>
+<details><summary>切片演算法說明</summary>
+<p class="note">① 每層以 z 中心高度向參數化實體取截面多邊形（圓以 64 邊形近似）。② 牆線：把每條邊向內偏移、求相鄰偏移線交點（miter join），逐圈內縮。③ 填充：以等間距平行線族與截面多邊形求交、排序後奇偶配對（even-odd）裁出落在實體內的線段；間距由密度反推（線寬／密度，網格雙向再 ×2、三角三向 ×3）。④ 支撐：2.5 mm 格點取樣，若格點在本層內、但距離下層截面超過「層高 × tan(門檻角)」，判定懸空，在其下方長支撐柱（稀疏密度估算）。⑤ 體積 ≈ 路徑長 × 線寬 × 層高；耗材長 = 體積／線材截面積；時間 = 路徑／速度（×0.85 加減速折減）＋空走與換層。</p>
+</details>
+</section>
+</main>
+<footer>免責聲明：本網站為非營利教育用途的教學模型，估算值（時間、耗材、支撐）為簡化近似，不保證與任何實際切片軟體或印表機結果一致；實際列印前請以正式切片軟體檢查。Disclaimer: non-profit educational teaching model only.</footer>
+
+<script>
+"use strict";
+const TAU=Math.PI*2;
+function circlePoly(r,n){n=n||64;const p=[];for(let i=0;i<n;i++){const a=i/n*TAU;p.push([r*Math.cos(a),r*Math.sin(a)]);}return p;}
+function rectPoly(x0,x1,y0,y1){return [[x0,y0],[x1,y0],[x1,y1],[x0,y1]];}
+function squarePoly(half){return rectPoly(-half,half,-half,half);}
+/* Parametric solids: polygonsAt(z) returns CCW loops (mm), z in [0,height] */
+const SHAPES={
+ box:{label:"方塊",height:30,polygonsAt:z=>z<0||z>30?[]:[squarePoly(20)]},
+ cylinder:{label:"圓柱",height:40,polygonsAt:z=>z<0||z>40?[]:[circlePoly(20)]},
+ sphere:{label:"球",height:40,polygonsAt:z=>{if(z<0||z>40)return[];const r=Math.sqrt(Math.max(0,400-(z-20)*(z-20)));return r<0.2?[]:[circlePoly(r)];}},
+ cone:{label:"圓錐",height:40,polygonsAt:z=>z<0||z>40?[]:[circlePoly(22*(1-z/40))]},
+ pyramid:{label:"四角錐",height:36,polygonsAt:z=>z<0||z>36?[]:[squarePoly(22*(1-z/36))]},
+ vase:{label:"花瓶",height:44,polygonsAt:z=>{if(z<0||z>44)return[];const r=13+6.5*Math.sin(z/44*Math.PI*1.35)+2.5*Math.sin(z/44*Math.PI*4);return [circlePoly(Math.max(4,r))];}},
+ bridge:{label:"橋",height:30,polygonsAt:z=>{if(z<0||z>30)return[];return z<18?[rectPoly(-26,-10,-14,14),rectPoly(10,26,-14,14)]:[rectPoly(-26,26,-14,14)];}}
+};
+function polygonArea(p){let a=0;for(let i=0;i<p.length;i++){const q=p[(i+1)%p.length];a+=p[i][0]*q[1]-q[0]*p[i][1];}return a/2;}
+function polygonPerimeter(p){let s=0;for(let i=0;i<p.length;i++){const q=p[(i+1)%p.length];s+=Math.hypot(q[0]-p[i][0],q[1]-p[i][1]);}return s;}
+function pointInPolygon(pt,poly){let inside=false;const x=pt[0],y=pt[1];
+ for(let i=0,j=poly.length-1;i<poly.length;j=i++){const xi=poly[i][0],yi=poly[i][1],xj=poly[j][0],yj=poly[j][1];
+  if(((yi>y)!==(yj>y))&&(x<(xj-xi)*(y-yi)/(yj-yi)+xi))inside=!inside;}return inside;}
+function pointInAny(pt,polys){return polys.some(p=>pointInPolygon(pt,p));}
+function distToSegment(pt,a,b){const dx=b[0]-a[0],dy=b[1]-a[1],L2=dx*dx+dy*dy;
+ let t=L2?((pt[0]-a[0])*dx+(pt[1]-a[1])*dy)/L2:0;t=Math.max(0,Math.min(1,t));
+ return Math.hypot(pt[0]-(a[0]+t*dx),pt[1]-(a[1]+t*dy));}
+function distToPolygons(pt,polys){if(pointInAny(pt,polys))return 0;let d=Infinity;
+ for(const p of polys)for(let i=0;i<p.length;i++)d=Math.min(d,distToSegment(pt,p[i],p[(i+1)%p.length]));return d;}
+/* Inward offset of a CCW polygon by d (miter joins). Returns null if collapsed. */
+function offsetPolygon(poly,d){
+ if(d===0)return poly.map(p=>p.slice());
+ const n=poly.length,lines=[];
+ for(let i=0;i<n;i++){const a=poly[i],b=poly[(i+1)%n];
+  let ex=b[0]-a[0],ey=b[1]-a[1];const L=Math.hypot(ex,ey);if(L<1e-9)return null;ex/=L;ey/=L;
+  /* CCW polygon: interior is left of edge, inward normal = (-ey, ex) */
+  lines.push({px:a[0]-ey*d,py:a[1]+ex*d,dx:ex,dy:ey});}
+ const out=[];
+ for(let i=0;i<n;i++){const l1=lines[(i+n-1)%n],l2=lines[i];
+  const den=l1.dx*l2.dy-l1.dy*l2.dx;
+  if(Math.abs(den)<1e-12){out.push([l2.px,l2.py]);continue;}
+  const t=((l2.px-l1.px)*l2.dy-(l2.py-l1.py)*l2.dx)/den;
+  out.push([l1.px+t*l1.dx,l1.py+t*l1.dy]);}
+ if(polygonArea(out)<=0.01)return null;
+ for(let i=0;i<n;i++){const a=poly[i],b=poly[(i+1)%n],c=out[i],e=out[(i+1)%n];
+  if((e[0]-c[0])*(b[0]-a[0])+(e[1]-c[1])*(b[1]-a[1])<=0)return null;} /* edge flipped: collapsed */
+ return out;}
+/* Clip infinite line (point p0, unit dir) to polygons: even-odd pairing of edge crossings. */
+function clipLineToPolygons(p0,dir,polys){
+ const ts=[];
+ for(const poly of polys)for(let i=0;i<poly.length;i++){
+  const a=poly[i],b=poly[(i+1)%poly.length],ex=b[0]-a[0],ey=b[1]-a[1];
+  const den=dir[0]*ey-dir[1]*ex;if(Math.abs(den)<1e-12)continue;
+  const rx=a[0]-p0[0],ry=a[1]-p0[1];
+  const t=(rx*ey-ry*ex)/den,u=(rx*dir[1]-ry*dir[0])/den;
+  if(u>=0&&u<1)ts.push(t);}
+ ts.sort((x,y)=>x-y);
+ const segs=[];
+ for(let i=0;i+1<ts.length;i+=2){if(ts[i+1]-ts[i]>0.4)
+  segs.push([[p0[0]+ts[i]*dir[0],p0[1]+ts[i]*dir[1]],[p0[0]+ts[i+1]*dir[0],p0[1]+ts[i+1]*dir[1]]]);}
+ return segs;}
+function bbox(polys){let x0=1e9,x1=-1e9,y0=1e9,y1=-1e9;
+ for(const p of polys)for(const q of p){x0=Math.min(x0,q[0]);x1=Math.max(x1,q[0]);y0=Math.min(y0,q[1]);y1=Math.max(y1,q[1]);}
+ return{x0,x1,y0,y1};}
+/* Infill segments inside (already inset) polygons. density 0..1 */
+function infillSegments(polys,pattern,density,lineWidth,layerIdx){
+ if(!polys.length||density<=0)return[];
+ if(pattern==="concentric"){
+  const segs=[],spacing=lineWidth/Math.max(density,0.01);let cur=polys,guard=0;
+  while(cur.length&&guard++<80){for(const p of cur)for(let i=0;i<p.length;i++)segs.push([p[i],p[(i+1)%p.length]]);
+   cur=cur.map(p=>offsetPolygon(p,spacing)).filter(Boolean);}
+  return segs;}
+ let angles,mult;
+ if(pattern==="lines"){angles=[(layerIdx%2? -45:45)*Math.PI/180];mult=1;}
+ else if(pattern==="triangles"){angles=[0,60,120].map(a=>(a+(layerIdx%2)*30)*Math.PI/180);mult=3;}
+ else{angles=[45,-45].map(a=>a*Math.PI/180);mult=2;} /* grid */
+ const spacing=mult*lineWidth/Math.max(density,0.01);
+ const bb=bbox(polys),segs=[];
+ for(const ang of angles){
+  const dir=[Math.cos(ang),Math.sin(ang)],nrm=[-dir[1],dir[0]];
+  let lo=Infinity,hi=-Infinity;
+  for(const p of polys)for(const q of p){const v=q[0]*nrm[0]+q[1]*nrm[1];lo=Math.min(lo,v);hi=Math.max(hi,v);}
+  const start=Math.ceil(lo/spacing)*spacing;
+  for(let off=start;off<=hi;off+=spacing)
+   for(const s of clipLineToPolygons([nrm[0]*off,nrm[1]*off],dir,polys))segs.push(s);}
+ return segs;}
+function segLength(segs){return segs.reduce((s,g)=>s+Math.hypot(g[1][0]-g[0][0],g[1][1]-g[0][1]),0);}
+
+const DEFAULTS={shape:"bridge",scale:1,layerHeight:0.2,perimeters:2,infill:0.2,pattern:"grid",
+ speed:50,lineWidth:0.45,support:true,supportAngle:45,filamentDia:1.75,density:1.24,solidLayers:3};
+function sliceModel(opts){
+ const o=Object.assign({},DEFAULTS,opts||{});
+ const shape=SHAPES[o.shape]||SHAPES.bridge;
+ const H=shape.height*o.scale,lh=o.layerHeight;
+ const nLayers=Math.max(1,Math.ceil(H/lh-1e-9));
+ const layers=[];let prevPolys=null;
+ const allow=lh*Math.tan(o.supportAngle*Math.PI/180); /* max horizontal expansion per layer */
+ const columns=new Map(); /* "ix,iy" -> {x,y,top} */
+ for(let i=0;i<nLayers;i++){
+  const z=Math.min(H,(i+0.5)*lh);
+  const polys=shape.polygonsAt(z/o.scale).map(p=>p.map(q=>[q[0]*o.scale,q[1]*o.scale]));
+  const area=polys.reduce((s,p)=>s+Math.abs(polygonArea(p)),0);
+  /* perimeters */
+  const loops=[];let perimLen=0;
+  for(let k=0;k<o.perimeters;k++){
+   for(const p of polys){const off=offsetPolygon(p,o.lineWidth/2+k*o.lineWidth);
+    if(off){loops.push(off);perimLen+=polygonPerimeter(off);}}}
+  /* infill boundary */
+  const inset=o.perimeters>0?o.perimeters*o.lineWidth:o.lineWidth/2;
+  const inner=polys.map(p=>offsetPolygon(p,inset)).filter(Boolean);
+  const solid=i<o.solidLayers||i>=nLayers-o.solidLayers;
+  const dens=solid?1:o.infill;
+  const infill=solid?infillSegments(inner,"lines",1,o.lineWidth,i)
+                    :infillSegments(inner,o.pattern,dens,o.lineWidth,i);
+  const infillLen=segLength(infill);
+  /* support detection vs layer below */
+  let supportCells=[];
+  if(i>0&&prevPolys&&prevPolys.length&&polys.length){
+   const bb=bbox(polys),step=2.5;
+   for(let x=bb.x0+step/2;x<bb.x1;x+=step)for(let y=bb.y0+step/2;y<bb.y1;y+=step){
+    if(!pointInAny([x,y],polys))continue;
+    if(distToPolygons([x,y],prevPolys)>allow){
+     supportCells.push([x,y]);
+     if(o.support){const key=Math.round(x/step)+","+Math.round(y/step);
+     const c=columns.get(key);if(!c||z>c.top)columns.set(key,{x,y,top:z});}}}}
+  const xIntervals=clipLineToPolygons([0,0],[1,0],polys).map(s=>[s[0][0],s[1][0]]);
+  layers.push({index:i,z,polys,area,loops,perimLen,infill,infillLen,solid,supportCells,xIntervals,
+   pathLen:perimLen+infillLen});
+  prevPolys=polys;}
+ /* support columns: sparse volume under each column top */
+ let supportVolume=0;const colArr=[...columns.values()];
+ for(const c of colArr)supportVolume+=2.5*2.5*c.top*0.18;
+ const supportPath=supportVolume/(o.lineWidth*lh);
+ for(const L of layers){
+  L.supportDraw=o.support?colArr.filter(c=>c.top>L.z+1e-6&&!pointInAny([c.x,c.y],L.polys)).map(c=>[c.x,c.y]):[];}
+ const extrudeLen=layers.reduce((s,L)=>s+L.pathLen,0)+supportPath;
+ const segCount=layers.reduce((s,L)=>s+L.infill.length+L.loops.length,0);
+ const volume=extrudeLen*o.lineWidth*lh; /* mm^3 */
+ const filArea=Math.PI*Math.pow(o.filamentDia/2,2);
+ const filamentLen=volume/filArea;
+ const mass=volume/1000*o.density;
+ const travelLen=segCount*1.5;
+ const timeSec=extrudeLen/(o.speed*0.85)+travelLen/120+nLayers*0.5;
+ return{opts:o,height:H,nLayers,layers,extrudeLen,supportPath,supportColumns:colArr.length,
+  supportVolume,volume,filamentLen,mass,timeSec,segCount};}
+function gcodeForLayer(result,idx){
+ const o=result.opts,L=result.layers[idx];if(!L)return"";
+ const Eper=o.lineWidth*o.layerHeight/(Math.PI*Math.pow(o.filamentDia/2,2));
+ const lines=["; layer "+(idx+1)+"/"+result.nLayers+" z="+L.z.toFixed(2),
+  "G1 Z"+L.z.toFixed(3)+" F600","M83 ; relative extrusion"];
+ let count=0;
+ const emit=(a,b)=>{if(count>=36)return;
+  lines.push("G0 X"+a[0].toFixed(2)+" Y"+a[1].toFixed(2));
+  const len=Math.hypot(b[0]-a[0],b[1]-a[1]);
+  lines.push("G1 X"+b[0].toFixed(2)+" Y"+b[1].toFixed(2)+" E"+(len*Eper).toFixed(4)+" F"+Math.round(o.speed*60));
+  count++;};
+ for(const loop of L.loops)for(let i=0;i<loop.length&&count<36;i++)emit(loop[i],loop[(i+1)%loop.length]);
+ for(const s of L.infill){if(count>=36)break;emit(s[0],s[1]);}
+ if(count>=36)lines.push("; …（節錄前 36 段移動）");
+ return lines.join("\n");}
+function fmtTime(sec){const h=Math.floor(sec/3600),m=Math.round(sec%3600/60);
+ return h>0?h+" 小時 "+m+" 分":m+" 分鐘";}
+
+/* ---------- UI ---------- */
+const $=id=>document.getElementById(id);
+let result=null,curLayer=0,playing=null;
+function readOpts(){return{shape:$("shape").value,scale:+$("scale").value/100,
+ layerHeight:+$("lh").value,perimeters:+$("per").value,infill:+$("inf").value/100,
+ pattern:$("pattern").value,speed:+$("spd").value,support:$("support").checked,
+ supportAngle:+$("ang").value};}
+function drawTop(){
+ const cv=$("top");if(!cv||!result)return;const ctx=cv.getContext&&cv.getContext("2d");if(!ctx)return;
+ const L=result.layers[curLayer];if(!L)return;
+ ctx.clearRect(0,0,cv.width,cv.height);
+ const scale=Math.min(cv.width,cv.height)/78,cx=cv.width/2,cy=cv.height/2;
+ const X=x=>cx+x*scale,Y=y=>cy-y*scale;
+ ctx.strokeStyle="#22344a";ctx.lineWidth=1;
+ for(let g=-30;g<=30;g+=10){ctx.beginPath();ctx.moveTo(X(g),Y(-34));ctx.lineTo(X(g),Y(34));ctx.stroke();
+  ctx.beginPath();ctx.moveTo(X(-34),Y(g));ctx.lineTo(X(34),Y(g));ctx.stroke();}
+ for(const p of L.polys){ctx.beginPath();p.forEach((q,i)=>i?ctx.lineTo(X(q[0]),Y(q[1])):ctx.moveTo(X(q[0]),Y(q[1])));
+  ctx.closePath();ctx.fillStyle="#33475e";ctx.fill();}
+ ctx.fillStyle="rgba(255,138,128,.85)";
+ for(const c of L.supportDraw)ctx.fillRect(X(c[0])-3,Y(c[1])-3,6,6);
+ ctx.strokeStyle="#4fc3f7";ctx.lineWidth=1.1;ctx.beginPath();
+ for(const s of L.infill){ctx.moveTo(X(s[0][0]),Y(s[0][1]));ctx.lineTo(X(s[1][0]),Y(s[1][1]));}ctx.stroke();
+ ctx.strokeStyle="#ffb347";ctx.lineWidth=1.8;
+ for(const loop of L.loops){ctx.beginPath();loop.forEach((q,i)=>i?ctx.lineTo(X(q[0]),Y(q[1])):ctx.moveTo(X(q[0]),Y(q[1])));
+  ctx.closePath();ctx.stroke();}
+ ctx.fillStyle="#9db0c1";ctx.font="13px system-ui";
+ ctx.fillText("z = "+L.z.toFixed(2)+" mm"+(L.solid?"（實心層）":""),12,20);}
+function drawSide(){
+ const cv=$("side");if(!cv||!result)return;const ctx=cv.getContext&&cv.getContext("2d");if(!ctx)return;
+ ctx.clearRect(0,0,cv.width,cv.height);
+ const pad=34,W=cv.width-2*pad,Hpx=cv.height-2*pad;
+ const sx=W/70,sy=Hpx/(result.height*1.08);
+ const X=x=>cv.width/2+x*sx,Y=z=>cv.height-pad-z*sy;
+ ctx.strokeStyle="#3a5068";ctx.beginPath();ctx.moveTo(pad,Y(0));ctx.lineTo(cv.width-pad,Y(0));ctx.stroke();
+ ctx.fillStyle="#9db0c1";ctx.font="12px system-ui";ctx.fillText("熱床 bed",pad,Y(0)+16);
+ const rowH=Math.max(1,result.opts.layerHeight*sy);
+ for(const L of result.layers){
+  ctx.fillStyle=L.index===curLayer?"#ffb347":"rgba(79,195,247,.55)";
+  for(const iv of L.xIntervals)ctx.fillRect(X(iv[0]),Y(L.z)-rowH/2,(iv[1]-iv[0])*sx,rowH);
+  if(L.supportDraw.length){ctx.fillStyle="rgba(255,138,128,.5)";
+   for(const c of L.supportDraw)if(Math.abs(c[1])<4)ctx.fillRect(X(c[0])-2,Y(L.z)-rowH/2,4,rowH);}}
+ ctx.fillStyle="#e8eef4";ctx.fillText("高度 "+result.height.toFixed(1)+" mm",pad,20);}
+function refresh(keepLayer){
+ result=sliceModel(readOpts());
+ const sl=$("layer");sl.max=result.nLayers-1;
+ if(!keepLayer)curLayer=Math.min(curLayer,result.nLayers-1);
+ curLayer=Math.max(0,Math.min(curLayer,result.nLayers-1));sl.value=curLayer;
+ $("vScale").textContent=$("scale").value+"%";
+ $("vLh").textContent=(+$("lh").value).toFixed(2)+" mm";
+ $("vPer").textContent=$("per").value;$("vInf").textContent=$("inf").value+"%";
+ $("vSpd").textContent=$("spd").value+" mm/s";$("vAng").textContent=$("ang").value+"°";
+ updateLayer();}
+function updateLayer(){
+ if(!result)return;const L=result.layers[curLayer];
+ $("vLayer").textContent=(curLayer+1)+" / "+result.nLayers;
+ $("layerInfo").textContent="— 第 "+(curLayer+1)+" 層，z="+L.z.toFixed(2)+" mm";
+ $("sLayers").textContent=result.nLayers;
+ $("sPath").textContent=(result.extrudeLen/1000).toFixed(2);
+ $("sFil").textContent=(result.filamentLen/1000).toFixed(2);
+ $("sMass").textContent=result.mass.toFixed(1);
+ $("sTime").textContent=fmtTime(result.timeSec);
+ $("sSup").textContent=result.supportColumns+" 柱 · "+(result.supportVolume/1000).toFixed(2)+" cm³";
+ $("sArea").textContent=L.area.toFixed(0);
+ $("sLayerPath").textContent=L.pathLen.toFixed(0);
+ const w=[];
+ if(result.opts.perimeters===0)w.push("牆線 0 圈：外觀與強度都很差。");
+ if(!result.opts.support&&result.layers.some(l=>l.supportCells.length>0))
+  w.push("已關閉支撐：偵測到懸空區域，將懸空列印、幾乎必然失敗。");
+ if(result.opts.infill===0)w.push("填充 0%：頂層實心將跨在空氣上。");
+ $("warn").innerHTML=w.map(s=>'<span class="warn">⚠ '+s+"</span>").join("<br>");
+ $("gcode").textContent=gcodeForLayer(result,curLayer);
+ drawTop();drawSide();}
+["shape","scale","lh","per","inf","pattern","spd","support","ang"].forEach(id=>{
+ const el=$(id);if(el)el.addEventListener("input",()=>refresh(true));});
+$("layer").addEventListener("input",e=>{curLayer=+e.target.value;updateLayer();});
+$("topLayer").addEventListener("click",()=>{curLayer=result.nLayers-1;$("layer").value=curLayer;updateLayer();});
+$("midLayer").addEventListener("click",()=>{curLayer=Math.floor(result.nLayers/2);$("layer").value=curLayer;updateLayer();});
+$("play").addEventListener("click",()=>{
+ if(playing){clearInterval(playing);playing=null;$("play").textContent="▶ 逐層播放";return;}
+ $("play").textContent="⏸ 暫停";
+ playing=setInterval(()=>{curLayer=(curLayer+1)%result.nLayers;$("layer").value=curLayer;updateLayer();},90);});
+refresh(false);
+window.__app={SHAPES,DEFAULTS,sliceModel,gcodeForLayer,polygonArea,polygonPerimeter,offsetPolygon,
+ clipLineToPolygons,infillSegments,pointInPolygon,distToPolygons,segLength,circlePoly,rectPoly,fmtTime,
+ getResult:()=>result};
+</script>
+</body>
+</html>
